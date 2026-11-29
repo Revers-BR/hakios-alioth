@@ -5,7 +5,7 @@ English · [中文](boot-args.zh.md)
 These boot-args were added in November 2026. The line under "Tried together" was in `devices/redmi-k40/boot.args` from
 2026-11-25; since 2026-11-26 its words are the code's own defaults instead (out of that file: it keeps the
 hardware's switches and the older tuning), each on unless given `=0` -- or, for a number, the old value the table
-names. Every other one is off when it is not given: without it the kernel and our programs behave as before. To try
+names. The haptics' section has its own defaults (the owner's picks, 2026-11-29), and the section "In the daily line since 2026-11-29" lists what `devices/redmi-k40/boot.args` turns on. Every other one is off when it is not given: without it the kernel and our programs behave as before. To try
 one, append it to that file before the payload is built. The whole command line has to fit in 1022 characters, and that count includes the loader's own
 part and, in a release, the Wi-Fi address and the app token. Each boot-arg prints a line of its own at boot, so a log
 shows which ones were in effect.
