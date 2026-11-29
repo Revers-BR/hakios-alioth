@@ -155,7 +155,8 @@ INJECT=${INJECT-"/redwood/lib/libhakios.dylib backboardd containermanagerd conta
 /redwood/lib/libhakios.tweaks.dylib Preferences
 /redwood/lib/libhakios.ui.dylib *.app *.appex
 /redwood/lib/libhakios.at.dylib assistivetouchd
-/redwood/lib/libhakios.pb.dylib PosterBoard"}
+/redwood/lib/libhakios.pb.dylib PosterBoard
+/redwood/lib/libhakios.search.dylib searchd"}
 [ "${BLUETOOTH-0}" != 1 ] || INJECT="$INJECT
 /redwood/lib/libhakios.bluetooth.dylib bluetoothd"
 # STOREFRONT=1: and a library of ours inside appstored as well (src/inject_store.c). It is not in the
@@ -319,6 +320,10 @@ if [ -d $IOS/rootfs/usr/lib ]; then
 		# upstream's umi_posterboard.m; boot-arg pb_store, on by default since 2026-11-26; =0 off)
 		$DYN -dynamiclib -fobjc-arc -framework Foundation -install_name /redwood/lib/libhakios.pb.dylib \
 			-o obj/libhakios.pb.dylib src/inject_pb.m
+		# ... and inside searchd: a canned Spotlight model 16.5's image does not have is an error, not an abort of
+		# the daemon at every first search (src/inject_search.m; boot-arg search_model, off by default; no ARC there)
+		$DYN -dynamiclib -framework Foundation -install_name /redwood/lib/libhakios.search.dylib \
+			-o obj/libhakios.search.dylib src/inject_search.m
 		$DYN -O2 -dynamiclib -install_name /redwood/lib/libhakios.media.dylib -framework CoreFoundation -framework CoreMedia \
 			-framework CoreVideo -framework IOSurface -lobjc \
 			-o obj/libhakios.media.dylib src/inject_media.c src/camera_device.c src/camera_isp.c
@@ -448,6 +453,7 @@ if [ -d $IOS/rootfs/usr/lib ]; then
 	[ -f obj/libhakios.ui.dylib ] && cp obj/libhakios.ui.dylib root/lib/
 	[ -f obj/libhakios.at.dylib ] && cp obj/libhakios.at.dylib root/lib/
 	[ -f obj/libhakios.pb.dylib ] && cp obj/libhakios.pb.dylib root/lib/
+	[ -f obj/libhakios.search.dylib ] && cp obj/libhakios.search.dylib root/lib/
 	[ -f obj/libhakios.tweaks.dylib ] && cp obj/libhakios.tweaks.dylib root/lib/
 	if [ -f obj/HakiosAudio ]; then
 		mkdir -p root/lib/HakiosAudio.driver
