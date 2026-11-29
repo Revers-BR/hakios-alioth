@@ -88,9 +88,15 @@ struct isp {
 	 * quarter of the crop's width too (the per-pixel road below two thirds before: a different picture there)
 	 */
 	uint32_t        gather;
+	float           sat;                    /* colour saturation in linear sRGB, after the matrix (0 or 1: as it is) */
 };
 
 void isp_init(struct isp *isp);
+/*
+ * (2026-11-29, WEEK-1121 N48) the picture's look: tone = a contrast S-curve's strength on top of sRGB's curve, 0..100
+ * (0: sRGB's curve only, as before), sat = saturation in percent (100: as before). Boot-args cam_tone, cam_sat.
+ */
+void isp_set_look(struct isp *isp, unsigned tone, unsigned sat);
 /*
  * How sharp the picture is in a part of the frame (fractions of it, x0 < x1, y0 < y1): the squares of
  * green's steps between neighbouring blocks of 4x4 cells, over green's level squared -- higher is sharper,

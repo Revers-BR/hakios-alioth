@@ -961,6 +961,16 @@ md_put(CFMutableDictionaryRef m, int key, CFTypeRef value)
 	}
 }
 
+/*
+ * (2026-11-29, WEEK-1121 N44) boot-arg af_status=1: the frames' AFStatus says where a tap's focus is -- 2 from the
+ * tap (AutoFocusNow) until the lens has settled, then 4 -- as Apple's ISP does (CMCapture's -[BWSceneStabilityMonitor
+ * _updateAFStatusFromMetadata:] takes 2 followed by 4 for "AF completed"; BWFigVideoCaptureDevice puts a photograph
+ * off while it is 2). Without it, always 0, as before: Camera.app then sent AutoFocusNow for the first tap of a
+ * session only (runs 144001, 144852: 1 of 5 taps), as if the first focus never ended.
+ */
+static bool af_status_report;
+static int af_status_now;               /* (the camera thread's: written by focus, read by frame_metadata) */
+
 /* the frame's metadata, as H10ISP's stream gives them (see md_names) */
 static CFDictionaryRef
 frame_metadata(const struct isp *isp, const struct hakios_camera_frame *f, const struct isp_stats *st, CFStringRef port)
@@ -985,7 +995,7 @@ frame_metadata(const struct isp *isp, const struct hakios_camera_frame *f, const
 	md_put(m, MD_FRAME_RATE, number_f(fps));
 	md_put(m, MD_LUX, number_i((int64_t)(lux + 0.5)));
 	md_put(m, MD_SNR, number_f(40 - 10 * log10(total < 1 ? 1 : total)));
-	md_put(m, MD_AF_STATUS, number_i(0));
+	md_put(m, MD_AF_STATUS, number_i(af_status_report ? af_status_now : 0));
 	md_put(m, MD_FOCUSING, number_i(0));
 	md_put(m, MD_AE_STABLE, CFRetain(kCFBooleanTrue));
 	md_put(m, MD_AE_LOCKED, CFRetain(kCFBooleanFalse));
@@ -1178,7 +1188,64 @@ struct af {
 	float           sum_sharpness, sum_level;
 	unsigned        measured;
 	unsigned        watch_skip;     /* in focus: frames since the last look */
+	/*
+	 * (2026-11-29, WEEK-1121 N44) boot-arg af_fast=1: a tap's sweep measures each place on one frame even in the dark
+	 * (two before), and then goes straight to the top of a parabola through the sharpest place and its two neighbours
+	 * instead of the fine search around it (5 more places). The owner: focus works but "not that fast" -- session A at
+	 * night, 15 frames a second, 3 frames a place: 15 places of the sweep + 5 fine + the settle = 29 moves, ~4-5 s.
+	 */
+	bool            fast;
+	unsigned        samples;        /* the sweep's places and their sharpness, in the order measured */
+	uint32_t        sample_at[24];
+	float           sample_sharpness[24];
+	uint64_t        asked;          /* mach_absolute_time() of the tap (AutoFocusNow), 0 when none is under way */
+	unsigned        frames;         /* frames since the tap */
 };
+
+/* where a tap's sweep had its sharpest place, the top of a parabola through it and the places either side (af_fast) */
+static uint32_t
+af_peak(const struct af *af)
+{
+	unsigned i, top = 0;
+
+	for (i = 1; i < af->samples; i++) {
+		if (af->sample_sharpness[i] > af->sample_sharpness[top]) {
+			top = i;
+		}
+	}
+	if (af->samples == 0) {
+		return af->best;
+	}
+	if (top == 0 || top + 1 >= af->samples) {
+		return af->sample_at[top];              /* (an end of what was measured: no neighbour on one side) */
+	}
+	int h = (int)af->sample_at[top] - (int)af->sample_at[top - 1];
+	float a = af->sample_sharpness[top - 1], b = af->sample_sharpness[top], c = af->sample_sharpness[top + 1];
+	float d = a - 2 * b + c;
+
+	if ((int)af->sample_at[top + 1] - (int)af->sample_at[top] != h || d >= 0) {
+		return af->sample_at[top];              /* (not evenly spaced, or no top to the curve) */
+	}
+	float offset = (float)h * (a - c) / (2 * d);
+
+	if (offset > fabsf((float)h) / 2) {
+		offset = fabsf((float)h) / 2;
+	} else if (offset < -fabsf((float)h) / 2) {
+		offset = -fabsf((float)h) / 2;
+	}
+	return (uint32_t)((int)af->sample_at[top] + (int)lroundf(offset));
+}
+
+static double
+af_ms_since(uint64_t t)
+{
+	static mach_timebase_info_data_t tb;
+
+	if (tb.denom == 0) {
+		mach_timebase_info(&tb);
+	}
+	return (double)(mach_absolute_time() - t) * tb.numer / tb.denom / 1e6;
+}
 
 static void
 af_go(int device, struct af *af, uint32_t target)
@@ -1209,6 +1276,12 @@ af_frame(int device, struct af *af, const struct hakios_camera_frame *f, const u
 
 	if (f->focus == HAKIOS_CAMERA_NO_FOCUS) {
 		return;
+	}
+	if (af->fast && af->state == AF_SWEEP) {
+		needed = 1;                             /* (af_fast: the sweep's curve is smooth in the dark too, 11-28) */
+	}
+	if (af->asked != 0) {
+		af->frames++;
 	}
 	if (af->at == 0 && af->target == 0) {
 		af->at = af->target = f->focus;         /* (where the kernel put it) */
@@ -1278,6 +1351,7 @@ af_frame(int device, struct af *af, const struct hakios_camera_frame *f, const u
 			af->best_sharpness = -1;
 			af->worse = 0;
 			af->steps = 0;
+			af->samples = 0;
 			af->way = af->at - AF_NEAR < AF_FAR - af->at ? 1 : -1;
 			af_go(device, af, af->way > 0 ? AF_NEAR : AF_FAR);     /* (walked there a step at a time) */
 			return;
@@ -1322,6 +1396,10 @@ af_frame(int device, struct af *af, const struct hakios_camera_frame *f, const u
 	}
 	case AF_SWEEP:
 		say("focus: sweep: %u %.4f", af->at, sharpness);
+		if (af->samples < sizeof(af->sample_at) / sizeof(af->sample_at[0])) {
+			af->sample_at[af->samples] = af->at;
+			af->sample_sharpness[af->samples++] = sharpness;
+		}
 		if (sharpness > af->best_sharpness) {
 			af->best = af->at;
 			af->best_sharpness = sharpness;
@@ -1331,6 +1409,14 @@ af_frame(int device, struct af *af, const struct hakios_camera_frame *f, const u
 		}
 		if (af->worse < 2 && (int)af->at + af->way * AF_STEP >= AF_NEAR && (int)af->at + af->way * AF_STEP <= AF_FAR) {
 			af_go(device, af, (uint32_t)((int)af->at + af->way * AF_STEP));
+			return;
+		}
+		if (af->fast) {
+			uint32_t peak = af_peak(af);
+
+			say("focus: sweep: the sharpest %u, the parabola's top %u (af_fast)", af->best, peak);
+			af->state = AF_SETTLE;
+			af_go(device, af, peak);
 			return;
 		}
 		af->state = AF_FINE_SEARCH;
@@ -1354,7 +1440,15 @@ af_frame(int device, struct af *af, const struct hakios_camera_frame *f, const u
 		af->sharpness = sharpness;
 		af->level = level;
 		af->unlike = 0;
-		say("focus: the lens at %u after %u moves (sharpness %.3f)", af->at, af->steps, sharpness);
+		if (af->asked != 0) {
+			/* (N44's measure: the tap to the lens settled, in frames and ms) */
+			say("focus: the lens at %u after %u moves (sharpness %.3f), %u frames and %.0f ms after the tap%s", af->at,
+			    af->steps, sharpness, af->frames, af_ms_since(af->asked), af->fast ? " (af_fast)" : "");
+			af->asked = 0;
+			af_status_now = 4;              /* (af_status: the tap's focus done) */
+		} else {
+			say("focus: the lens at %u after %u moves (sharpness %.3f)", af->at, af->steps, sharpness);
+		}
 		return;
 	}
 }
@@ -1437,6 +1531,26 @@ worker(void *context)
 	}
 	if (render_pieces != 8) {
 		say("pictures made in %u pieces (cam_pieces)", render_pieces);
+	}
+	/* boot-args cam_tone=0..100 (a contrast S-curve on top of sRGB's) and cam_sat=N % (saturation): the look (N48) */
+	{
+		unsigned tone = boot_arg_number("cam_tone", 0), sat = boot_arg_number("cam_sat", 100);
+
+		isp_set_look(&isp, tone, sat);
+		if (tone != 0 || sat != 100) {
+			say("the look: contrast curve %u, saturation %u%% (cam_tone, cam_sat)", tone > 100 ? 100 : tone, sat);
+		}
+	}
+	/* boot-arg af_fast=1: a tap's focus sweep on one frame a place and a parabola instead of the fine search (N44) */
+	af.fast = boot_arg_number("af_fast", 0) == 1;
+	if (af.fast) {
+		say("focus: a tap's sweep one frame a place, then the parabola's top (af_fast)");
+	}
+	/* boot-arg af_status=1: the frames' AFStatus 2 while a tap's focus is under way, then 4 (N44) */
+	af_status_report = boot_arg_number("af_status", 0) == 1;
+	af_status_now = 0;
+	if (af_status_report) {
+		say("focus: the frames' AFStatus follows a tap's focus, 2 then 4 (af_status)");
 	}
 	while (s->running && failures < 5) {
 		ssize_t n;
@@ -1539,6 +1653,11 @@ worker(void *context)
 			af.state = AF_STEADY;
 			af.now = true;
 			af.sweep = true;
+			af.asked = mach_absolute_time();
+			af.frames = 0;
+			/* (af_status: a tap's focus under way -- only where there is a lens motor to settle: a camera without one
+			   would keep a 2, and with it the shutter, for ever) */
+			af_status_now = f->focus != HAKIOS_CAMERA_NO_FOCUS ? 2 : 0;
 		}
 		t_focus = mach_absolute_time();
 		took.stats += t_focus - t_stats;
