@@ -1317,9 +1317,20 @@ make_service(IOHIDEventSystemClientRef client, const char *product, int page, in
 	return make_service_with(client, product, page, usage, display, &service_callbacks);
 }
 
+static IOHIDServiceClientRef make_service_full(IOHIDEventSystemClientRef client, const char *product, int page, int usage,
+    bool display, const struct virtual_service_callbacks *callbacks, const char *transport);
+
 static IOHIDServiceClientRef
 make_service_with(IOHIDEventSystemClientRef client, const char *product, int page, int usage, bool display,
     const struct virtual_service_callbacks *callbacks)
+{
+	return make_service_full(client, product, page, usage, display, callbacks, NULL);
+}
+
+/* (transport NULL: built in, on "SPI"; else a device from outside, not built in -- bt_hid=1's keyboard and mouse) */
+static IOHIDServiceClientRef
+make_service_full(IOHIDEventSystemClientRef client, const char *product, int page, int usage, bool display,
+    const struct virtual_service_callbacks *callbacks, const char *transport)
 {
 	struct service *made = calloc(1, sizeof(*made));
 	IOHIDServiceClientRef service = NULL;
@@ -1333,14 +1344,45 @@ make_service_with(IOHIDEventSystemClientRef client, const char *product, int pag
 
 	CFDictionarySetValue(pair, CFSTR("DeviceUsagePage"), page_number);
 	CFDictionarySetValue(pair, CFSTR("DeviceUsage"), usage_number);
-	pairs = CFArrayCreate(NULL, (const void **)&pair, 1, &kCFTypeArrayCallBacks);
+	if (transport != NULL && page == 0x01 && usage == 0x02) {        /* (Generic Desktop / Mouse) */
+		/*
+		 * (bt_hid=1's mouse, 11-30 runs 121322 / 122805: the pointer is drawn but relative pointer events never move
+		 * it.) What a real mouse's service has and ours did not: a Generic Desktop / Pointer pair beside Mouse, and the
+		 * resolutions and acceleration types IOHIDPointerScrollFilter (System/Library/HIDPlugins) reads.
+		 */
+		CFMutableDictionaryRef pointer = CFDictionaryCreateMutable(NULL, 0, &kCFTypeDictionaryKeyCallBacks,
+		    &kCFTypeDictionaryValueCallBacks);
+		CFNumberRef one = number(1), dpi = number(400 << 16);
+		const void *both[2] = { pair, pointer };
+
+		CFDictionarySetValue(pointer, CFSTR("DeviceUsagePage"), page_number);
+		CFDictionarySetValue(pointer, CFSTR("DeviceUsage"), one);
+		pairs = CFArrayCreate(NULL, both, 2, &kCFTypeArrayCallBacks);
+		CFDictionarySetValue(properties, CFSTR("HIDPointerResolution"), dpi);
+		CFDictionarySetValue(properties, CFSTR("HIDScrollResolution"), dpi);
+		CFDictionarySetValue(properties, CFSTR("HIDPointerAccelerationType"), CFSTR("HIDMouseAcceleration"));
+		CFDictionarySetValue(properties, CFSTR("HIDScrollAccelerationType"), CFSTR("HIDMouseScrollAcceleration"));
+		CFRelease(pointer);
+		CFRelease(one);
+		CFRelease(dpi);
+	} else {
+		pairs = CFArrayCreate(NULL, (const void **)&pair, 1, &kCFTypeArrayCallBacks);
+	}
 	CFDictionarySetValue(properties, CFSTR("PrimaryUsagePage"), page_number);
 	CFDictionarySetValue(properties, CFSTR("PrimaryUsage"), usage_number);
 	CFDictionarySetValue(properties, CFSTR("DeviceUsagePage"), page_number);
 	CFDictionarySetValue(properties, CFSTR("DeviceUsage"), usage_number);
 	CFDictionarySetValue(properties, CFSTR("DeviceUsagePairs"), pairs);
-	CFDictionarySetValue(properties, CFSTR("Built-In"), kCFBooleanTrue);
-	CFDictionarySetValue(properties, CFSTR("Transport"), CFSTR("SPI"));
+	if (transport == NULL) {
+		CFDictionarySetValue(properties, CFSTR("Built-In"), kCFBooleanTrue);
+		CFDictionarySetValue(properties, CFSTR("Transport"), CFSTR("SPI"));
+	} else {
+		CFStringRef by = CFStringCreateWithCString(NULL, transport, kCFStringEncodingUTF8);
+
+		CFDictionarySetValue(properties, CFSTR("Built-In"), kCFBooleanFalse);
+		CFDictionarySetValue(properties, CFSTR("Transport"), by);
+		CFRelease(by);
+	}
 	CFDictionarySetValue(properties, CFSTR("Manufacturer"), CFSTR("redwood"));
 	CFDictionarySetValue(properties, CFSTR("Product"), name);
 	CFDictionarySetValue(properties, CFSTR("VendorID"), zero);
@@ -1450,6 +1492,365 @@ send_button(IOHIDServiceClientRef buttons, const struct hakios_touch *t)
 }
 
 /*
+ * Boot-arg bt_hid=1: Bluetooth keyboards and mice. This kernel has no IOHIDResource, so BTLEServer and bluetoothd
+ * cannot make the IOHIDUserDevice they hand such a device's input to; libhakios.bthid.dylib inside them (inject_bthid.c)
+ * reads the reports instead and posts button records of its own kinds on /dev/hakios-touch (finger 0x01PPUUUU: key
+ * usage UUUU of page PP, down or up; 0x02000000 | buttons: the pointer, x and y 32768 + the motion; 0x03000000:
+ * scrolling, x 32768 + AC Pan, y 32768 + the wheel). Here they become the events of a keyboard service and a mouse
+ * service, each made when its first record comes (no mouse for AssistiveTouch to offer while none is connected).
+ */
+#define BTHID_KIND      0xff000000u
+#define BTHID_KEY       0x01000000u
+#define BTHID_POINTER   0x02000000u
+#define BTHID_SCROLL    0x03000000u
+#define HID_PAGE_GENERIC_DESKTOP 0x01
+#define HID_USAGE_MOUSE         0x02
+#define HID_USAGE_KEYBOARD      0x06
+extern IOHIDEventRef IOHIDEventCreateRelativePointerEvent(CFAllocatorRef allocator, uint64_t time, double x, double y,
+    double z, uint32_t button_mask, uint32_t options);
+extern IOHIDEventRef IOHIDEventCreateScrollEvent(CFAllocatorRef allocator, uint64_t time, double x, double y, double z,
+    uint32_t options);
+static bool bt_hid;
+
+/*
+ * (bt_hid=1 + bt_hid_test=1, 11-30: the pointer is drawn but never moves -- runs 121322 / 122805 / 124322.) backboardd's
+ * BKMousePointerController accumulates pointer events and applies them a frame at a time
+ * (_locked_processOneAccumulatedEventAtTimestamp:..., acceleratedRelativePointerPosition): is it its position that
+ * stays put (the deltas lost: acceleration / the frame callback), or only the picture? From here, inside backboardd:
+ * its methods with "shared" / "Position" said once; globalPointerPosition sampled every 0.5 s for 12 s from the first
+ * pointer record; at 6 s setGlobalPointerPosition: to the middle of the screen once (a test boot's probe only).
+ */
+static bool bt_pointer_probe;
+static bool pointer_ctx;                /* (boot-arg pointer_ctx=1, below) */
+struct hk_point { double x, y; };        /* (a CGPoint, without CoreGraphics' header) */
+
+static id
+pointer_controller(void)
+{
+	Class cls = objc_getClass("BKMousePointerController");
+	static bool listed;
+
+	if (cls == Nil) {
+		return nil;
+	}
+	if (!listed) {
+		unsigned n = 0;
+		Method *m;
+
+		listed = true;
+		for (int meta = 0; meta < 2; meta++) {
+			m = class_copyMethodList(meta ? object_getClass((id)cls) : cls, &n);
+			for (unsigned i = 0; i < n; i++) {
+				const char *name = sel_getName(method_getName(m[i]));
+
+				if (strstr(name, "shared") != NULL || strstr(name, "Position") != NULL) {
+					say("hakios: input: bt pointer probe: %c[BKMousePointerController %s]\n", meta ? '+' : '-', name);
+				}
+			}
+			free(m);
+		}
+	}
+	if (class_getClassMethod(cls, sel_registerName("sharedInstance")) != NULL) {
+		return ((id (*)(id, SEL))objc_msgSend)((id)cls, sel_registerName("sharedInstance"));
+	}
+	return nil;
+}
+
+/*
+ * (run 141349: no +sharedInstance.) The controller's own per-frame work, hooked: is
+ * -_locked_processOneAccumulatedEventAtTimestamp:shouldDisableDeltaPointerLocationUpdate: called at all (the frame
+ * callback), and what does -_locked_updateGlobalPointerLocationFromDeltaPoint:reason: get (the deltas)? Hooked only
+ * where the type encodings are the ones these wrappers are written for; the encodings are said either way. `self'
+ * from them is the controller the samples below ask.
+ */
+static id probe_controller;
+static IMP probe_process_original, probe_update_original;
+static unsigned probe_process_calls, probe_update_calls;
+
+static void
+probe_process(id self, SEL cmd, uint64_t timestamp, BOOL disable)
+{
+	probe_controller = self;
+	if (++probe_process_calls <= 4 || probe_process_calls % 200 == 0) {
+		say("hakios: input: bt pointer probe: processOneAccumulatedEvent #%u (ts %llu, disable delta %d)\n",
+		    probe_process_calls, (unsigned long long)timestamp, disable);
+	}
+	((void (*)(id, SEL, uint64_t, BOOL))probe_process_original)(self, cmd, timestamp, disable);
+}
+
+static void
+probe_update(id self, SEL cmd, struct hk_point delta, id reason)
+{
+	probe_controller = self;
+	if (++probe_update_calls <= 8 || probe_update_calls % 200 == 0) {
+		char why[96] = "?";
+		CFStringRef d = reason != nil ? CFCopyDescription((CFTypeRef)reason) : NULL;
+
+		if (d != NULL) {
+			CFStringGetCString(d, why, sizeof(why), kCFStringEncodingUTF8);
+			CFRelease(d);
+		}
+		say("hakios: input: bt pointer probe: updateGlobalPointerLocationFromDeltaPoint #%u: %.2f, %.2f (%s)\n",
+		    probe_update_calls, delta.x, delta.y, why);
+	}
+	((void (*)(id, SEL, struct hk_point, id))probe_update_original)(self, cmd, delta, reason);
+}
+
+static void
+probe_hooks(void)
+{
+	Class cls = objc_getClass("BKMousePointerController");
+	Method p = cls ? class_getInstanceMethod(cls, sel_registerName("_locked_processOneAccumulatedEventAtTimestamp:shouldDisableDeltaPointerLocationUpdate:")) : NULL;
+	Method u = cls ? class_getInstanceMethod(cls, sel_registerName("_locked_updateGlobalPointerLocationFromDeltaPoint:reason:")) : NULL;
+	const char *pe = p ? method_getTypeEncoding(p) : "(none)", *ue = u ? method_getTypeEncoding(u) : "(none)";
+
+	say("hakios: input: bt pointer probe: processOneAccumulatedEvent %s, updateGlobalPointerLocationFromDeltaPoint %s\n", pe, ue);
+	if (p != NULL && strcmp(pe, "v32@0:8Q16B24") == 0) {
+		probe_process_original = method_setImplementation(p, (IMP)probe_process);
+	}
+	if (u != NULL && strcmp(ue, "v40@0:8{CGPoint=dd}16@32") == 0) {
+		probe_update_original = method_setImplementation(u, (IMP)probe_update);
+	}
+	say("hakios: input: bt pointer probe: hooked process %d, update %d\n", probe_process_original != NULL,
+	    probe_update_original != NULL);
+}
+
+/*
+ * (run 142703: the controller's position moves, the picture stays at 0,0; 144510: not a detached layer.) Does anything
+ * move the pointer's LAYER? The controller's object ivars said once (name, class); in any of them whose class name
+ * holds "Renderer" (or in dictionaries / arrays of them), its object ivars too; layers found there (_pointerLayer,
+ * _transformLayer, ...) have position / transform translation / bounds said every tick.
+ */
+struct hk_transform { double m[16]; };  /* (a CATransform3D) */
+static id probe_layers[6];
+static const char *probe_layer_names[6];
+static unsigned probe_layer_count;
+
+static void
+probe_ivars(id object, const char *who, int depth)
+{
+	unsigned n = 0;
+	Ivar *ivars = class_copyIvarList(object_getClass(object), &n);
+
+	for (unsigned i = 0; i < n; i++) {
+		const char *type = ivar_getTypeEncoding(ivars[i]), *name = ivar_getName(ivars[i]);
+		id value;
+		const char *cls;
+
+		if (type == NULL || type[0] != '@') {
+			continue;
+		}
+		value = object_getIvar(object, ivars[i]);
+		cls = value != nil ? object_getClassName(value) : "nil";
+		say("hakios: input: bt pointer probe: %s.%s = %s\n", who, name, cls);
+		if (value == nil) {
+			continue;
+		}
+		if (strstr(cls, "Layer") != NULL && probe_layer_count < 6 &&
+		    class_respondsToSelector(object_getClass(value), sel_registerName("position"))) {
+			probe_layers[probe_layer_count] = value;
+			probe_layer_names[probe_layer_count++] = name;
+		}
+		if (depth < 2 && (strstr(cls, "Renderer") != NULL || strstr(cls, "PerDisplay") != NULL)) {
+			probe_ivars(value, name, depth + 1);
+		}
+		if (depth < 2 && (strstr(cls, "Dictionary") != NULL || strstr(cls, "MapTable") != NULL)) {
+			id all = class_respondsToSelector(object_getClass(value), sel_registerName("objectEnumerator")) ?
+			    ((id (*)(id, SEL))objc_msgSend)(value, sel_registerName("objectEnumerator")) : nil;
+			id first = all != nil ? ((id (*)(id, SEL))objc_msgSend)(all, sel_registerName("nextObject")) : nil;
+
+			if (first != nil) {
+				say("hakios: input: bt pointer probe: %s's first value: %s\n", name, object_getClassName(first));
+				if (strstr(object_getClassName(first), "Renderer") != NULL || strstr(object_getClassName(first), "PerDisplay") != NULL) {
+					probe_ivars(first, name, depth + 1);
+				}
+			}
+		}
+	}
+	free(ivars);
+}
+
+static void
+probe_layer_positions(int tick)
+{
+	for (unsigned i = 0; i < probe_layer_count; i++) {
+		id l = probe_layers[i];
+		struct hk_point p = ((struct hk_point (*)(id, SEL))objc_msgSend)(l, sel_registerName("position"));
+		struct hk_transform t = ((struct hk_transform (*)(id, SEL))objc_msgSend)(l, sel_registerName("transform"));
+		id presentation = ((id (*)(id, SEL))objc_msgSend)(l, sel_registerName("presentationLayer"));
+		struct hk_point pp = { -1, -1 };
+
+		if (presentation != nil) {
+			pp = ((struct hk_point (*)(id, SEL))objc_msgSend)(presentation, sel_registerName("position"));
+		}
+		say("hakios: input: bt pointer probe: %.1f s: %s position %.1f, %.1f (shown %.1f, %.1f) translation %.1f, %.1f\n",
+		    tick * 0.5, probe_layer_names[i], p.x, p.y, pp.x, pp.y, t.m[12], t.m[13]);
+	}
+}
+
+/*
+ * Boot-arg pointer_ctx=1 (11-30, runs 145938-155221): a mouse's pointer moved in backboardd's model but its picture
+ * stayed at 0,0. backboardd routes the pointer to pointeruid as an absolute pointer event whose X / Y it fills with
+ * -convertCAScreenLocation:toContextID:displayUUID: (backboardd 0x100050b7c), the screen position in pointeruid's
+ * context's space -- and here that answers 0,0 (our CoreAnimation server cannot answer the context's transform), so
+ * pointeruid placed the pointer at the corner for ever. pointeruid's context covers the whole screen at scale 1: where
+ * the conversion answers exactly 0,0 for a point that is not, the point itself is the answer. Hooked on the class
+ * that implements it, only with the type encoding this wrapper is written for. Off: as before.
+ */
+static IMP convert_original;
+static unsigned convert_fixed;
+
+static struct hk_point
+convert_screen_location(id self, SEL cmd, struct hk_point p, uint32_t context, id uuid)
+{
+	struct hk_point r = ((struct hk_point (*)(id, SEL, struct hk_point, uint32_t, id))convert_original)(self, cmd, p, context,
+	    uuid);
+
+	if (r.x == 0 && r.y == 0 && (p.x != 0 || p.y != 0)) {
+		/* (run 162132: the screen location comes in pixels -- 562.5, 1827 on the 1125 x 2436 panel -- and pointeruid's
+		   context is in points, 375 x 812: the point itself put the pointer off the screen. The K40's scale, 3) */
+		struct hk_point q = { p.x / 3.0, p.y / 3.0 };
+
+		if (++convert_fixed <= 3 || convert_fixed % 2000 == 0) {
+			say("hakios: input: pointer_ctx=1: %.1f, %.1f converted to context %#x as 0,0: given as %.1f, %.1f (%u)\n", p.x,
+			    p.y, context, q.x, q.y, convert_fixed);
+		}
+		return q;
+	}
+	return r;
+}
+
+static void
+pointer_ctx_install(void)
+{
+	SEL sel = sel_registerName("convertCAScreenLocation:toContextID:displayUUID:");
+	unsigned n = 0;
+	Class *classes = objc_copyClassList(&n);
+
+	for (unsigned i = 0; i < n && convert_original == NULL; i++) {
+		unsigned m = 0;
+		Method *methods = class_copyMethodList(classes[i], &m);
+
+		for (unsigned j = 0; j < m; j++) {
+			if (method_getName(methods[j]) == sel) {
+				const char *e = method_getTypeEncoding(methods[j]);
+
+				say("hakios: input: pointer_ctx=1: -[%s convertCAScreenLocation:toContextID:displayUUID:] %s\n",
+				    class_getName(classes[i]), e ? e : "?");
+				if (e != NULL && strcmp(e, "{CGPoint=dd}44@0:8{CGPoint=dd}16I32@36") == 0      /* (-[BKDisplayController ...], run 160809) */) {
+					convert_original = method_setImplementation(methods[j], (IMP)convert_screen_location);
+				}
+				break;
+			}
+		}
+		free(methods);
+	}
+	free(classes);
+	say("hakios: input: pointer_ctx=1: %s\n", convert_original ? "hooked" : "NOT hooked (no such method, or another encoding)");
+}
+
+static void
+pointer_probe_tick(void *context)
+{
+	static int ticks;
+	int tick = ++ticks;
+	id controller;
+
+	if (tick == 1) {
+		(void)pointer_controller();     /* (its methods, said once) */
+		probe_hooks();
+	}
+	controller = probe_controller;
+
+	(void)context;
+	if (controller == nil) {
+		if (tick == 24) {
+			say("hakios: input: bt pointer probe: in 12 s the hooked methods were never called (process %u, update %u)\n",
+			    probe_process_calls, probe_update_calls);
+		}
+		return;
+	}
+	if (class_respondsToSelector(object_getClass(controller), sel_registerName("globalPointerPosition"))) {
+		struct hk_point p = ((struct hk_point (*)(id, SEL))objc_msgSend)(controller, sel_registerName("globalPointerPosition"));
+
+		say("hakios: input: bt pointer probe: %.1f s: globalPointerPosition %.1f, %.1f\n", tick * 0.5, p.x, p.y);
+	}
+	{
+		static bool walked;
+
+		if (!walked) {
+			walked = true;
+			probe_ivars(controller, "controller", 0);
+			say("hakios: input: bt pointer probe: %u layers to follow\n", probe_layer_count);
+		}
+		probe_layer_positions(tick);
+	}
+	if (tick == 12) {
+		Method s = class_getInstanceMethod(object_getClass(controller), sel_registerName("setGlobalPointerPosition:process:"));
+		const char *se = s ? method_getTypeEncoding(s) : "(none)";
+
+		say("hakios: input: bt pointer probe: setGlobalPointerPosition:process: %s\n", se);
+		if (s != NULL && strncmp(se, "v40@0:8{CGPoint=dd}16", 21) == 0) {
+			struct hk_point middle = { 187, 406 };
+
+			((void (*)(id, SEL, struct hk_point, id))objc_msgSend)(controller, sel_registerName("setGlobalPointerPosition:process:"),
+			    middle, nil);
+			say("hakios: input: bt pointer probe: setGlobalPointerPosition: 187, 406 (process nil)\n");
+		}
+	}
+}
+
+static void
+send_bthid(IOHIDEventSystemClientRef client, IOHIDServiceClientRef *keyboard, IOHIDServiceClientRef *mouse,
+    const struct hakios_touch *t)
+{
+	uint32_t kind = t->finger & BTHID_KIND;
+	IOHIDServiceClientRef *to = kind == BTHID_KEY ? keyboard : mouse;
+	IOHIDEventRef event = NULL;
+	static unsigned keys, moves;
+
+	if (kind != BTHID_KEY && kind != BTHID_POINTER && kind != BTHID_SCROLL) {
+		return;
+	}
+	if (*to == NULL) {
+		*to = make_service_full(client, kind == BTHID_KEY ? "Bluetooth keyboard" : "Bluetooth mouse",
+		    HID_PAGE_GENERIC_DESKTOP, kind == BTHID_KEY ? HID_USAGE_KEYBOARD : HID_USAGE_MOUSE, false, &service_callbacks,
+		    "Bluetooth Low Energy");
+		say("hakios: input: bt_hid=1: a Bluetooth %s service %p\n", kind == BTHID_KEY ? "keyboard" : "mouse", (void *)*to);
+		if (*to == NULL) {
+			return;
+		}
+	}
+	if (kind == BTHID_KEY) {
+		event = IOHIDEventCreateKeyboardEvent(NULL, t->time, (t->finger >> 16) & 0xff, t->finger & 0xffff,
+		    t->type == HAKIOS_BUTTON_DOWN, 0);
+		keys += t->type == HAKIOS_BUTTON_DOWN;
+	} else if (kind == BTHID_POINTER) {
+		event = IOHIDEventCreateRelativePointerEvent(NULL, t->time, (double)((int)t->x - 32768),
+		    (double)((int)t->y - 32768), 0, t->finger & 0xffff, 0);
+		moves++;
+		if (bt_pointer_probe && moves == 1) {
+			/* (the probe: 24 samples, 0.5 s apart, on the main queue -- backboardd's own objects) */
+			for (int i = 1; i <= 24; i++) {
+				dispatch_after_f(dispatch_time(DISPATCH_TIME_NOW, (int64_t)i * NSEC_PER_SEC / 2), dispatch_get_main_queue(),
+				    NULL, pointer_probe_tick);
+			}
+		}
+	} else {
+		event = IOHIDEventCreateScrollEvent(NULL, t->time, (double)((int)t->x - 32768), (double)((int)t->y - 32768), 0, 0);
+	}
+	if (event != NULL) {
+		IOHIDVirtualServiceClientDispatchEvent(*to, event);
+		CFRelease(event);
+	}
+	/* (how many, never which: a password can be typed on such a keyboard) */
+	if ((kind == BTHID_KEY && t->type == HAKIOS_BUTTON_DOWN && (keys == 1 || keys % 200 == 0)) ||
+	    (kind == BTHID_POINTER && (moves == 1 || moves % 2000 == 0))) {
+		say("hakios: input: bt_hid=1: %u keys and %u pointer events sent so far\n", keys, moves);
+	}
+}
+
+/*
  * Boot-arg touch_lat=1: a line for every touch sample, "tl: i TYPE posted US read US sent US" -- when
  * the kernel stamped it, when this thread had it, when the event system had the event -- in
  * microseconds of mach_absolute_time, the kernel's own time (tools/latency.py).
@@ -1518,7 +1919,7 @@ input_thread(__unused void *arg)
 {
 	static const int types[] = { HID_CLIENT_SIMPLE, HID_CLIENT_RATE_CONTROLLED };
 	IOHIDEventSystemClientRef client = NULL;
-	IOHIDServiceClientRef screen = NULL, buttons = NULL, light = NULL;
+	IOHIDServiceClientRef screen = NULL, buttons = NULL, light = NULL, bt_keyboard = NULL, bt_mouse = NULL;
 	struct hakios_touch t;
 	unsigned count = 0, waking = 0;         /* waking: the fingers whose touch went into waking the display */
 	bool light_wanted = false;
@@ -1532,6 +1933,9 @@ input_thread(__unused void *arg)
 		if (sysctlbyname("kern.bootargs", arguments, &size, NULL, 0) == 0) {
 			touch_latency = strstr(arguments, "touch_lat=1") != NULL;
 			light_wanted = strstr(arguments, "slpi=1") != NULL;
+			bt_hid = strstr(arguments, "bt_hid=1") != NULL;
+			bt_pointer_probe = bt_hid && strstr(arguments, "bt_hid_test=1") != NULL;
+			pointer_ctx = strstr(arguments, "pointer_ctx=1") != NULL;
 		}
 		mach_timebase_info(&timebase);
 	}
@@ -1539,6 +1943,9 @@ input_thread(__unused void *arg)
 	if (device < 0) {
 		say("hakios: input: %s: %s\n", HAKIOS_TOUCH_DEVICE, strerror(errno));
 		return NULL;
+	}
+	if (pointer_ctx) {
+		pointer_ctx_install();          /* (boot-arg pointer_ctx=1: the pointer's picture where the pointer is) */
 	}
 	sleep(3);                       /* let backboardd get as far as starting its event server */
 	for (unsigned i = 0; screen == NULL && i < sizeof(types) / sizeof(types[0]); i++) {
@@ -1575,6 +1982,10 @@ input_thread(__unused void *arg)
 	while (read(device, &t, sizeof(t)) == (ssize_t)sizeof(t)) {
 		uint64_t read_at = mach_absolute_time();
 
+		if (bt_hid && t.type >= HAKIOS_BUTTON_DOWN && (t.finger & BTHID_KIND) != 0) {
+			send_bthid(client, &bt_keyboard, &bt_mouse, &t);        /* (not in the lines below: a key is never said) */
+			continue;
+		}
 		if (count++ < 4) {
 			say("hakios: input: sample type %u finger %u at %u %u\n", t.type, t.finger, t.x, t.y);
 		}

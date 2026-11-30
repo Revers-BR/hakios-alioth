@@ -80,6 +80,18 @@ works for Metal now).
 Settings; About (iOS 16.5 as an iPhone X); Battery, from the phone's fuel gauge; Display & Brightness; Wi-Fi;
 Bluetooth pairing with another phone, then connected.
 
+### Bluetooth keyboard and mouse
+
+<p>
+  <img src="docs/alioth/screenshots/system/bluetooth-keyboard-notes.png" width="260" alt="Notes, typed on a Bluetooth keyboard, with the mouse pointer">
+  <img src="docs/alioth/screenshots/system/bluetooth-keyboard-mouse.png" width="260" alt="Bluetooth: a keyboard and a mouse connected">
+</p>
+
+A Bluetooth LE keyboard and a Logitech MX Master 2S, paired in Settings: typing in Notes, and the mouse's pointer
+(the white ring, AssistiveTouch's pointer as on an iPhone). Both show their battery level. Not in the release yet:
+it needs an image built with `BTLE=1` and `bt_hid=1 bt_vsc=1 pointer_ctx=1` on the boot line (see
+[the boot-args](docs/alioth/boot-args.md#bluetooth-keyboards-and-mice)).
+
 ### Accessibility
 
 <p>
@@ -144,7 +156,7 @@ Each item has been checked on the phone.
 | Input | Touch screen with multitouch, power and volume buttons, vibration |
 | Sound | Speakers (CS35L41), microphone (Voice Memos records) |
 | Wi-Fi | Joins the network configured at build time, 5 GHz preferred |
-| Bluetooth | Discoverable, scan, pairing, Bluetooth audio to speakers and headphones |
+| Bluetooth | Discoverable, scan, pairing, Bluetooth audio to speakers and headphones; Bluetooth LE keyboards and mice (typing, the pointer, their battery level), with the boot-args `bt_hid=1 bt_vsc=1 pointer_ctx=1` and an image built with `BTLE=1` |
 | Cameras | Camera.app preview and photos: the main camera (IMX582, autofocus) and the front one (S5K3T2); the ultra-wide (IMX355) or the macro (S5K5E9) as the back camera instead, chosen at boot |
 | Flashlight | From Control Center |
 | Power | Battery level and charging; the cores' and the GPU's speed follow the load; the panel sleeps with the screen off |

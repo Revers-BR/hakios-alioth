@@ -76,6 +76,17 @@ The Sims 3 Ambitions（模拟人生 3 梦想大道，OpenGL ES 1，PVRTC 纹理�
 设置；关于本机（iOS 16.5，iPhone X）；电池（来自手机的电量计）；显示与亮度；Wi-Fi；
 和另一台手机蓝牙配对，然后连接成功。
 
+### 蓝牙键盘和鼠标
+
+<p>
+  <img src="docs/alioth/screenshots/system/bluetooth-keyboard-notes.png" width="260" alt="备忘录：用蓝牙键盘打字，画面上有鼠标指针">
+  <img src="docs/alioth/screenshots/system/bluetooth-keyboard-mouse.png" width="260" alt="蓝牙：键盘和鼠标都已连接">
+</p>
+
+在设置里配对的一个蓝牙 LE 键盘和一只罗技 MX Master 2S：在备忘录里打字，鼠标的指针（白圈，和 iPhone 一样是
+辅助触控的指针）。两个都能显示电量。正式包里还没有：要用 `BTLE=1` 构建的系统镜像，开机参数里加上
+`bt_hid=1 bt_vsc=1 pointer_ctx=1`（见[开机参数](docs/alioth/boot-args.zh.md#蓝牙键盘和鼠标)）。
+
 ### 辅助功能
 
 <p>
@@ -137,7 +148,7 @@ GLONASS、Galileo、QZSS）和各自的信号强度、它的定位结果，以�
 | 输入 | 多点触摸、电源键和音量键、振动 |
 | 声音 | 扬声器（CS35L41）、麦克风（语音备忘录能录音） |
 | Wi-Fi | 自动连接构建时写入的网络，优先 5 GHz |
-| 蓝牙 | 可被发现、搜索、配对，蓝牙音频可输出到音箱和耳机 |
+| 蓝牙 | 可被发现、搜索、配对，蓝牙音频可输出到音箱和耳机；蓝牙 LE 键盘和鼠标（打字、指针、电量），需要开机参数 `bt_hid=1 bt_vsc=1 pointer_ctx=1` 和用 `BTLE=1` 构建的系统镜像 |
 | 相机 | 相机 App 预览和拍照：主摄（IMX582，自动对焦）和前置（S5K3T2）；也可以在启动时改用超广角（IMX355）或微距（S5K5E9）当后置 |
 | 手电筒 | 从控制中心打开 |
 | 电源 | 电量显示和充电；处理器和 GPU 按负载调频；熄屏时面板睡眠 |

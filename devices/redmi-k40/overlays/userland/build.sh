@@ -133,6 +133,12 @@ IOS_JOBS=${JOBS-"
 [ "${WIFID-1}" != 0 ] && IOS_JOBS="$IOS_JOBS com.apple.wifid"
 # UMI's optional QCA6390 H4 endpoint is enabled in XNU with umi_bt=1.
 [ "${BLUETOOTH-0}" != 1 ] || IOS_JOBS="$IOS_JOBS com.apple.bluetoothd com.apple.BlueTool"
+# BTLE=1 (with BLUETOOTH=1; off by default): BTLEServer too (job com.apple.BTServer.le, Mach service of that name), the
+# daemon of Bluetooth LE accessories -- BLE keyboards and mice (HID over GATT) among them. Without it bluetoothd's
+# lookup of com.apple.BTServer.le fails, and a BLE mouse paired in Settings is "Connected" for a moment, then dropped
+# (2026-11-30, run 005858: three LE connections, then bluetoothd's own Disconnect). mkjobs.py's DENY ("BTServer")
+# keeps it out of REST=1; named here it is in. Its input goes nowhere without bt_hid=1 (src/inject_bthid.c).
+[ "${BLUETOOTH-0}" = 1 ] && [ "${BTLE-0}" = 1 ] && IOS_JOBS="$IOS_JOBS com.apple.BTServer.le"
 # AudioSession and CoreHaptics need mediaserverd; its AVAudioSession setup waits for NanoRegistry's
 # paired-device Mach service. Keep both jobs in every image so the server and its clients can start.
 IOS_JOBS="$IOS_JOBS com.apple.mediaserverd com.apple.nanoregistryd"
@@ -158,7 +164,8 @@ INJECT=${INJECT-"/redwood/lib/libhakios.dylib backboardd containermanagerd conta
 /redwood/lib/libhakios.pb.dylib PosterBoard
 /redwood/lib/libhakios.search.dylib searchd"}
 [ "${BLUETOOTH-0}" != 1 ] || INJECT="$INJECT
-/redwood/lib/libhakios.bluetooth.dylib bluetoothd"
+/redwood/lib/libhakios.bluetooth.dylib bluetoothd
+/redwood/lib/libhakios.bthid.dylib BTLEServer bluetoothd"
 # STOREFRONT=1: and a library of ours inside appstored as well (src/inject_store.c). It is not in the
 # list above because it changes what the daemon believes: AMS's account is made to answer with the
 # storefront Apple's bag server returned for this device, which is how the App Store is asked whether
@@ -217,6 +224,7 @@ if [ -d $IOS/rootfs/usr/lib ]; then
 		if [ "${BLUETOOTH-0}" = 1 ]; then
 			$DYN -fblocks -framework CoreFoundation -framework IOKit -o obj/umi_bluetool src/umi_bluetool.c
 			$DYN -dynamiclib -install_name /redwood/lib/libhakios.bluetooth.dylib -framework CoreFoundation -framework IOKit -o obj/libhakios.bluetooth.dylib src/inject_bluetooth.c
+			$DYN -dynamiclib -install_name /redwood/lib/libhakios.bthid.dylib -framework CoreFoundation -framework IOKit -o obj/libhakios.bthid.dylib src/inject_bthid.c
 		fi
 		$DYN -framework CoreFoundation -o obj/svc_test src/svc_test.c
 		$DYN -Wno-four-char-constants -framework CoreFoundation -framework IOSurface -o obj/surf_test src/surf_test.c
@@ -446,6 +454,7 @@ if [ -d $IOS/rootfs/usr/lib ]; then
 	mkdir -p root/lib
 	cp obj/libhakios.dylib obj/libhakios.sb.dylib root/lib/
 	[ "${BLUETOOTH-0}" != 1 ] || cp obj/libhakios.bluetooth.dylib root/lib/
+	[ "${BLUETOOTH-0}" != 1 ] || [ ! -f obj/libhakios.bthid.dylib ] || cp obj/libhakios.bthid.dylib root/lib/
 	[ -f obj/libhakios.media.dylib ] && cp obj/libhakios.media.dylib root/lib/     # (as with cpu_test)
 	[ -f obj/libhakios.store.dylib ] && cp obj/libhakios.store.dylib root/lib/
 	[ -f obj/libhakios.fairplay.dylib ] && cp obj/libhakios.fairplay.dylib root/lib/

@@ -3,10 +3,24 @@
 <!-- Settings > Accessibility > Side Button > Press and Hold to Speak: Off (the phone's owner, 2026-11-01), as the
      phone itself writes it (libAccessibility's _AXSSetHomeButtonAssistant; 2 = Off). Siri is off already (it wants
      Apple's servers and an activated phone), but with the button still given to it a long press of the side button
-     brought up "Turn On Siri". With this the long press does nothing. -->
+     brought up "Turn On Siri". With this the long press does nothing.
+     AssistiveTouch on (the phone's owner, 2026-11-30): an iPhone gives a Bluetooth mouse its pointer only with
+     AssistiveTouch on (Settings > Accessibility > Touch > AssistiveTouch; libAccessibility's
+     kAXSAssistiveTouchEnabledPreference = "AssistiveTouchEnabled").
+     The pointer seen on a dark screen (the phone's owner, 2026-11-30): Settings > Accessibility > Pointer Control >
+     Increase Contrast on, Color White, its border width; the three keys as the phone wrote them that evening
+     (iOS 16.5 moved AssistiveTouch's "Pointer Style" here: AXSettings.laserEnabled is always YES). -->
 <plist version="1.0">
 <dict>
+	<key>AssistiveTouchEnabled</key>
+	<true/>
 	<key>HomeButtonAssistantPreference</key>
 	<integer>2</integer>
+	<key>PointerIncreasedContrastEnabled</key>
+	<integer>1</integer>
+	<key>PointerStrokeColor</key>
+	<integer>1</integer>
+	<key>PointerStrokeColorWidth</key>
+	<real>3.2728872299194336</real>
 </dict>
 </plist>

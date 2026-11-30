@@ -86,6 +86,23 @@ own event, or for N ms at most, and wakes at once when work arrives.
 | `cam_tone=N` | 0–100 (default 0: sRGB's curve only) | a contrast S-curve on top of sRGB's curve, N % of the way: blacks darker, middle grey kept, highlights brighter -- the picture looked greyish (a black object at ~44 of 255) | 11-30: 50 -> the darkest 1 % at 24 of 255 instead of 29, contrast 0.208 instead of 0.164; 100 -> 9 (a different scene) |
 | `cam_sat=N` | percent (default 100: as before) | colour saturation, applied in linear sRGB after the colour matrix (about Rec. 709's luma), in every picture path | 11-30: 130 -> mean saturation 0.41 instead of 0.33; 120 with cam_tone=100 -> 0.48 |
 
+## Bluetooth keyboards and mice
+
+Bluetooth LE keyboards and mice (HID over GATT) need an image built with `BLUETOOTH=1 BTLE=1` (BTLEServer, the daemon
+of LE accessories, is then in it; `devices/redmi-k40/overlays/userland/build.sh`) and the first three below. The image
+turns AssistiveTouch on (an iPhone draws a mouse's pointer only then) and, since 2026-11-30, the pointer's look the
+phone's owner picked: Settings > Accessibility > Pointer Control (iOS 16.5 moved AssistiveTouch's Pointer Style
+there), Increase Contrast on, Color White. Settings stay changeable, until the next boot.
+
+| boot-arg | values | what it does | measured |
+|---|---|---|---|
+| `bt_hid=1` | 1 (default: off) | BTLEServer and bluetoothd hand a keyboard's or mouse's input to iOS through an IOHIDUserDevice of their own, which needs the kernel's IOHIDResource; this kernel has none, so nothing typed went anywhere. With it, a stand-in device is handed back, its report descriptor read, and each report goes to backboardd (through `/dev/hakios-touch`), where libhakios.dylib makes a keyboard service and a mouse service of them. The log counts reports and keys, never which keys | 11-30 (run 215947): a BLE keyboard typed into Notes, a Logitech MX Master 2S moved the pointer; both "Connected" in Settings with their battery levels |
+| `bt_vsc=1` | 1 (default: off) | pairing. bluetoothd sends Apple's vendor command 0xfd48 (01 + the random address it is about to use) and sets that address only once the answer comes. The QCA6390 answers "unknown command" without data, so bluetoothd never set it: the radio went on sending its static address while bluetoothd's pairing maths used the other one, and keyboards refused the pairing (SMP "Confirm Value Failed"). With it, 0xfd48 goes to the chip as Read Scan Enable (harmless; its answer has one byte) and the answer comes back as 0xfd48's, status 0 and data 00, as other ports' kernels answer it | before: every keyboard pairing failed (runs 110206, 111626); with it: the address on the air = bluetoothd's (seen from a PC, run 134925), the keyboard and the mouse paired (run 215947) |
+| `pointer_ctx=1` | 1 (default: off) | the pointer drawn where it is. backboardd gives pointeruid (which draws the pointer) its place through -[BKDisplayController convertCAScreenLocation:toContextID:displayUUID:], which answers 0,0 on this port; then the pointer sat in the top-left corner while the mouse moved it. With it, an answer of exactly 0,0 for a point that is not 0,0 becomes the screen point / 3 (pixels to points) | 11-30: the pointer follows the mouse (runs 163508, 215947) |
+| `bt_trace=1` | 1 (default: off) | a diagnostic: bluetoothd's HCI commands and events on the console (each with its status; counts by opcode and the LE addresses it set at each scan or connection) and pairing's SMP messages | found the 0xfd48 answer (11-30) |
+| `bt_rpa=1` | 1 (default: off) | an earlier try, replaced by `bt_vsc`: before each LE Create Connection that uses the random address, LE Set Random Address with bluetoothd's own (the host's bytes reassembled into whole packets) | 11-30: not the cause; with `bt_vsc` it has nothing left to do |
+| `bt_hid_test=1` | 1, with `bt_hid` (default: off) | a diagnostic without a radio: bluetoothd makes a pretend keyboard and mouse and, every 30 s from 120 s after its start, 12 times, types "hakios" and moves the pointer; backboardd logs its pointer controller's motion | 11-30: the keys reached Spotlight, the pointer's model moved (runs 120418, 142703) |
+
 ## CPU and temperature
 
 | boot-arg | values (default: off) | what it does | measured |
