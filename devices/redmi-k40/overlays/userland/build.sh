@@ -133,12 +133,13 @@ IOS_JOBS=${JOBS-"
 [ "${WIFID-1}" != 0 ] && IOS_JOBS="$IOS_JOBS com.apple.wifid"
 # UMI's optional QCA6390 H4 endpoint is enabled in XNU with umi_bt=1.
 [ "${BLUETOOTH-0}" != 1 ] || IOS_JOBS="$IOS_JOBS com.apple.bluetoothd com.apple.BlueTool"
-# BTLE=1 (with BLUETOOTH=1; off by default): BTLEServer too (job com.apple.BTServer.le, Mach service of that name), the
+# BTLE (with BLUETOOTH=1; on unless BTLE=0 since 2026-11-30 evening, the phone's owner, after a BLE keyboard and mouse
+# worked; off before): BTLEServer too (job com.apple.BTServer.le, Mach service of that name), the
 # daemon of Bluetooth LE accessories -- BLE keyboards and mice (HID over GATT) among them. Without it bluetoothd's
 # lookup of com.apple.BTServer.le fails, and a BLE mouse paired in Settings is "Connected" for a moment, then dropped
 # (2026-11-30, run 005858: three LE connections, then bluetoothd's own Disconnect). mkjobs.py's DENY ("BTServer")
-# keeps it out of REST=1; named here it is in. Its input goes nowhere without bt_hid=1 (src/inject_bthid.c).
-[ "${BLUETOOTH-0}" = 1 ] && [ "${BTLE-0}" = 1 ] && IOS_JOBS="$IOS_JOBS com.apple.BTServer.le"
+# keeps it out of REST=1; named here it is in. Its input reaches iOS through src/inject_bthid.c (bt_hid).
+[ "${BLUETOOTH-0}" = 1 ] && [ "${BTLE-1}" != 0 ] && IOS_JOBS="$IOS_JOBS com.apple.BTServer.le"
 # AudioSession and CoreHaptics need mediaserverd; its AVAudioSession setup waits for NanoRegistry's
 # paired-device Mach service. Keep both jobs in every image so the server and its clients can start.
 IOS_JOBS="$IOS_JOBS com.apple.mediaserverd com.apple.nanoregistryd"

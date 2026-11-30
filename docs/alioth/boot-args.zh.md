@@ -87,16 +87,17 @@
 
 ## 蓝牙键盘和鼠标
 
-蓝牙 LE 键盘和鼠标（HID over GATT）要用 `BLUETOOTH=1 BTLE=1` 构建的系统镜像（这样镜像里才有 LE 配件的守护进程
-BTLEServer；见 `devices/redmi-k40/overlays/userland/build.sh`），再加上下表的前三个参数。镜像默认打开辅助触控
+2026-11-30 晚上以后构建的系统镜像里，蓝牙 LE 键盘和鼠标（HID over GATT）直接就能用：下表的前三个参数已经内置
+（不写 `=0` 就是开着；机主的决定，因为开机命令行快没地方了），构建时 `BTLE` 也默认打开（LE 配件的守护进程
+BTLEServer；`BTLE=0` 不放进去，见 `devices/redmi-k40/overlays/userland/build.sh`）。那天以前它们要写 `=1` 才开。镜像默认打开辅助触控
 （iPhone 只有开了它才画鼠标指针）；2026-11-30 起还默认用机主选的指针样式：设置 > 辅助功能 > 指针控制（iOS 16.5
 把辅助触控里的「指针样式」挪到了这里），增强对比度打开，颜色白色。这些设置照样能改，下次开机恢复。
 
 | 参数 | 取值 | 作用 | 实测 |
 |---|---|---|---|
-| `bt_hid=1` | 1（默认关） | BTLEServer 和 bluetoothd 用自己建的 IOHIDUserDevice 把键盘、鼠标的输入交给 iOS，这要内核的 IOHIDResource；我们的内核没有，所以打的字哪儿也去不了。打开后先递回一个替身设备，读出它的报告描述符，每份报告经 `/dev/hakios-touch` 送进 backboardd，由那里的 libhakios.dylib 变成一个键盘服务和一个鼠标服务。日志只数报告和按键的个数，从不记按了哪个键 | 11-30（215947 轮）：一个 BLE 键盘在备忘录里打字，罗技 MX Master 2S 移动指针；设置里两个都是「已连接」，电量也有 |
-| `bt_vsc=1` | 1（默认关） | 配对。bluetoothd 先发苹果的厂商命令 0xfd48（01 加上它要用的随机地址），收到回答才把这个地址设进芯片。QCA6390 回答「不认识的命令」而且不带数据，bluetoothd 就一直没设：芯片在空中发的还是静态地址，bluetoothd 配对计算用的却是另一个，键盘就拒绝配对（SMP「Confirm Value Failed」）。打开后 0xfd48 换成 Read Scan Enable 发给芯片（无害，回答正好带一个字节），回答再改成 0xfd48 的：状态 0、数据 00，和别的移植的内核回答的一样 | 以前：键盘每次配对都失败（110206、111626 两轮）；打开后：空中的地址和 bluetoothd 用的一样（电脑上看到，134925 轮），键盘和鼠标都配上了（215947 轮） |
-| `pointer_ctx=1` | 1（默认关） | 指针画在它真正的位置。backboardd 用 -[BKDisplayController convertCAScreenLocation:toContextID:displayUUID:] 告诉 pointeruid（画指针的进程）指针在哪，这个换算在我们这里总是回答 0,0，于是鼠标在动、指针却待在左上角。打开后，一个不是 0,0 的点换算成正好 0,0 时，改用屏幕上的点除以 3（像素换成点） | 11-30：指针跟着鼠标走（163508、215947 两轮） |
+| `bt_hid=0` | 0（2026-11-30 起默认开；以前默认关） | BTLEServer 和 bluetoothd 用自己建的 IOHIDUserDevice 把键盘、鼠标的输入交给 iOS，这要内核的 IOHIDResource；我们的内核没有，所以打的字哪儿也去不了。打开后先递回一个替身设备，读出它的报告描述符，每份报告经 `/dev/hakios-touch` 送进 backboardd，由那里的 libhakios.dylib 变成一个键盘服务和一个鼠标服务。日志只数报告和按键的个数，从不记按了哪个键 | 11-30（215947 轮）：一个 BLE 键盘在备忘录里打字，罗技 MX Master 2S 移动指针；设置里两个都是「已连接」，电量也有 |
+| `bt_vsc=0` | 0（2026-11-30 起默认开；以前默认关） | 配对。bluetoothd 先发苹果的厂商命令 0xfd48（01 加上它要用的随机地址），收到回答才把这个地址设进芯片。QCA6390 回答「不认识的命令」而且不带数据，bluetoothd 就一直没设：芯片在空中发的还是静态地址，bluetoothd 配对计算用的却是另一个，键盘就拒绝配对（SMP「Confirm Value Failed」）。打开后 0xfd48 换成 Read Scan Enable 发给芯片（无害，回答正好带一个字节），回答再改成 0xfd48 的：状态 0、数据 00，和别的移植的内核回答的一样 | 以前：键盘每次配对都失败（110206、111626 两轮）；打开后：空中的地址和 bluetoothd 用的一样（电脑上看到，134925 轮），键盘和鼠标都配上了（215947 轮） |
+| `pointer_ctx=0` | 0（2026-11-30 起默认开；以前默认关） | 指针画在它真正的位置。backboardd 用 -[BKDisplayController convertCAScreenLocation:toContextID:displayUUID:] 告诉 pointeruid（画指针的进程）指针在哪，这个换算在我们这里总是回答 0,0，于是鼠标在动、指针却待在左上角。打开后，一个不是 0,0 的点换算成正好 0,0 时，改用屏幕上的点除以 3（像素换成点） | 11-30：指针跟着鼠标走（163508、215947 两轮） |
 | `bt_trace=1` | 1（默认关） | 诊断用：bluetoothd 的 HCI 命令和事件写到控制台（每条带状态；每次扫描或连接时再给出按操作码的计数和它设过的 LE 地址），还有配对的 SMP 消息 | 11-30：靠它查到 0xfd48 的回答 |
 | `bt_rpa=1` | 1（默认关） | 早先的尝试，已被 `bt_vsc` 取代：每次用随机地址发起 LE 连接之前，先用 bluetoothd 自己的地址发 LE Set Random Address（主机写出的字节先拼回完整的包） | 11-30：不是原因；有了 `bt_vsc` 它已经没事可做 |
 | `bt_hid_test=1` | 1，配 `bt_hid`（默认关） | 不用无线电的诊断：bluetoothd 造一个假键盘和假鼠标，从启动后 120 秒起每 30 秒一次、共 12 次，打出 "hakios" 并移动指针；backboardd 记下它的指针控制器怎么动 | 11-30：按键到了 Spotlight，指针的位置在动（120418、142703 两轮） |

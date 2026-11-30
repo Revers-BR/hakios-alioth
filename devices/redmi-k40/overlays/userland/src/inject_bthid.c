@@ -7,7 +7,8 @@
  * (IOHIDFamily), which this kernel has not got: the creation gives NULL, and nothing the keyboard or mouse sends ever
  * gets anywhere. (inject_at.c met the same wall with AssistiveTouch's Home.)
  *
- * With boot-arg bt_hid=1, where the real creation gives nothing, a stand-in object is handed back instead (a CFData
+ * With boot-arg bt_hid (on unless bt_hid=0, since 2026-11-30; off before), where the real creation gives nothing, a
+ * stand-in object is handed back instead (a CFData
  * of ours, so the daemon's CFRelease is fine), the descriptor is read (its input fields: keys, buttons, X, Y, the
  * wheel, AC Pan), and each report becomes records on /dev/hakios-touch -- the touch screen's and the buttons' way
  * into backboardd -- of the kinds that libhakios.dylib there (inject.c, the same boot-arg) sends as the events of a
@@ -128,21 +129,32 @@ say(const char *format, ...)
 	}
 }
 
+/* the boot line has WORD (e.g. "bt_hid=0") as a word of its own */
+static bool
+boot_word(const char *args, const char *word)
+{
+	size_t n = strlen(word);
+
+	for (const char *at = strstr(args, word); at != NULL; at = strstr(at + 1, word)) {
+		if ((at == args || at[-1] == ' ') && (at[n] == 0 || at[n] == ' ')) {
+			return true;
+		}
+	}
+	return false;
+}
+
+/* bt_hid: on unless the boot line says bt_hid=0 (built in since 2026-11-30, the phone's owner: boot-args off by default
+   cost space on a line that is nearly full) */
 static bool
 on(void)
 {
 	if (enabled < 0) {
 		char args[1100] = "";
 		size_t n = sizeof(args) - 1;
-		const char *at;
 
 		enabled = 0;
 		if (sysctlbyname("kern.bootargs", args, &n, NULL, 0) == 0) {
-			for (at = strstr(args, "bt_hid=1"); at != NULL; at = strstr(at + 1, "bt_hid=1")) {
-				if ((at == args || at[-1] == ' ') && (at[8] == 0 || at[8] == ' ')) {
-					enabled = 1;
-				}
-			}
+			enabled = !boot_word(args, "bt_hid=0");
 		}
 		snprintf(who, sizeof(who), "%s[%d]", getprogname(), getpid());
 	}
@@ -943,7 +955,8 @@ write_all(int fd, const uint8_t *p, size_t n)
 static bool rpa_command(uint8_t command[10]);
 
 /*
- * Boot-arg bt_vsc=1 (bluetoothd only; 2026-11-30 11:3x, run 111626: bt_rpa's address work was not the cause). Of
+ * Boot-arg bt_vsc (bluetoothd only; on unless bt_vsc=0 since 2026-11-30 evening, after the owner's keyboard and mouse
+ * paired with it, run 215947; 11:3x, run 111626: bt_rpa's address work was not the cause). Of
  * Apple's (Broadcom's) vendor commands one still reaches our QCA6390 -- 0xfd48 (inject_bluetooth.c turns the others
  * off): its parameters are 01 + a 6-byte address, the same address bluetoothd puts in the 0x2005 LE Set Random
  * Address that follows it (akshaynexus/iOSPlus10 patches/xnu/README-bluetooth.md, 0337 review). The QCA6390 answers it
@@ -966,7 +979,8 @@ vsc(void)
 		char args[1100] = "";
 		size_t n = sizeof(args) - 1;
 
-		vsc_on = sysctlbyname("kern.bootargs", args, &n, NULL, 0) == 0 && strstr(args, "bt_vsc=1") != NULL &&
+		/* (on unless bt_vsc=0, since 2026-11-30 as bt_hid) */
+		vsc_on = sysctlbyname("kern.bootargs", args, &n, NULL, 0) == 0 && !boot_word(args, "bt_vsc=0") &&
 		    strcmp(getprogname(), "bluetoothd") == 0;
 		if (vsc_on) {
 			say("bt_vsc=1: bluetoothd's vendor command 0xfd48 answered as done (status 0, one byte), as Apple's controller would\n");

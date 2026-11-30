@@ -88,9 +88,8 @@ Bluetooth pairing with another phone, then connected.
 </p>
 
 A Bluetooth LE keyboard and a Logitech MX Master 2S, paired in Settings: typing in Notes, and the mouse's pointer
-(the white ring, AssistiveTouch's pointer as on an iPhone). Both show their battery level. Not in the release yet:
-it needs an image built with `BTLE=1` and `bt_hid=1 bt_vsc=1 pointer_ctx=1` on the boot line (see
-[the boot-args](docs/alioth/boot-args.md#bluetooth-keyboards-and-mice)).
+(the white ring, AssistiveTouch's pointer as on an iPhone). Both show their battery level. Built in since
+2026-11-30 (images built from then on; see [the boot-args](docs/alioth/boot-args.md#bluetooth-keyboards-and-mice)).
 
 ### Accessibility
 
@@ -156,7 +155,7 @@ Each item has been checked on the phone.
 | Input | Touch screen with multitouch, power and volume buttons, vibration |
 | Sound | Speakers (CS35L41), microphone (Voice Memos records) |
 | Wi-Fi | Joins the network configured at build time, 5 GHz preferred |
-| Bluetooth | Discoverable, scan, pairing, Bluetooth audio to speakers and headphones; Bluetooth LE keyboards and mice (typing, the pointer, their battery level), with the boot-args `bt_hid=1 bt_vsc=1 pointer_ctx=1` and an image built with `BTLE=1` |
+| Bluetooth | Discoverable, scan, pairing, Bluetooth audio to speakers and headphones; Bluetooth LE keyboards and mice (pairing, typing, the pointer, their battery level) |
 | Cameras | Camera.app preview and photos: the main camera (IMX582, autofocus) and the front one (S5K3T2); the ultra-wide (IMX355) or the macro (S5K5E9) as the back camera instead, chosen at boot |
 | Flashlight | From Control Center |
 | Power | Battery level and charging; the cores' and the GPU's speed follow the load; the panel sleeps with the screen off |

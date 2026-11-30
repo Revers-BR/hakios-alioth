@@ -1492,7 +1492,8 @@ send_button(IOHIDServiceClientRef buttons, const struct hakios_touch *t)
 }
 
 /*
- * Boot-arg bt_hid=1: Bluetooth keyboards and mice. This kernel has no IOHIDResource, so BTLEServer and bluetoothd
+ * Boot-arg bt_hid (on unless bt_hid=0 since 2026-11-30): Bluetooth keyboards and mice. This kernel has no
+ * IOHIDResource, so BTLEServer and bluetoothd
  * cannot make the IOHIDUserDevice they hand such a device's input to; libhakios.bthid.dylib inside them (inject_bthid.c)
  * reads the reports instead and posts button records of its own kinds on /dev/hakios-touch (finger 0x01PPUUUU: key
  * usage UUUU of page PP, down or up; 0x02000000 | buttons: the pointer, x and y 32768 + the motion; 0x03000000:
@@ -1521,7 +1522,21 @@ static bool bt_hid;
  * pointer record; at 6 s setGlobalPointerPosition: to the middle of the screen once (a test boot's probe only).
  */
 static bool bt_pointer_probe;
-static bool pointer_ctx;                /* (boot-arg pointer_ctx=1, below) */
+static bool pointer_ctx;                /* (boot-arg pointer_ctx, below) */
+
+/* the boot line has WORD (e.g. "bt_hid=0") as a word of its own */
+static bool
+boot_word(const char *arguments, const char *word)
+{
+	size_t n = strlen(word);
+
+	for (const char *at = strstr(arguments, word); at != NULL; at = strstr(at + 1, word)) {
+		if ((at == arguments || at[-1] == ' ') && (at[n] == 0 || at[n] == ' ')) {
+			return true;
+		}
+	}
+	return false;
+}
 struct hk_point { double x, y; };        /* (a CGPoint, without CoreGraphics' header) */
 
 static id
@@ -1689,13 +1704,14 @@ probe_layer_positions(int tick)
 }
 
 /*
- * Boot-arg pointer_ctx=1 (11-30, runs 145938-155221): a mouse's pointer moved in backboardd's model but its picture
+ * Boot-arg pointer_ctx (on unless pointer_ctx=0 since 2026-11-30 evening; 11-30, runs 145938-155221): a mouse's
+ * pointer moved in backboardd's model but its picture
  * stayed at 0,0. backboardd routes the pointer to pointeruid as an absolute pointer event whose X / Y it fills with
  * -convertCAScreenLocation:toContextID:displayUUID: (backboardd 0x100050b7c), the screen position in pointeruid's
  * context's space -- and here that answers 0,0 (our CoreAnimation server cannot answer the context's transform), so
- * pointeruid placed the pointer at the corner for ever. pointeruid's context covers the whole screen at scale 1: where
- * the conversion answers exactly 0,0 for a point that is not, the point itself is the answer. Hooked on the class
- * that implements it, only with the type encoding this wrapper is written for. Off: as before.
+ * pointeruid placed the pointer at the corner for ever. pointeruid's context covers the whole screen, in points: where
+ * the conversion answers exactly 0,0 for a point that is not, the point / 3 (the screen's scale) is the answer. Hooked
+ * on the class that implements it, only with the type encoding this wrapper is written for. Off: as before.
  */
 static IMP convert_original;
 static unsigned convert_fixed;
@@ -1933,9 +1949,11 @@ input_thread(__unused void *arg)
 		if (sysctlbyname("kern.bootargs", arguments, &size, NULL, 0) == 0) {
 			touch_latency = strstr(arguments, "touch_lat=1") != NULL;
 			light_wanted = strstr(arguments, "slpi=1") != NULL;
-			bt_hid = strstr(arguments, "bt_hid=1") != NULL;
+			/* (bt_hid and pointer_ctx: on unless =0, built in since 2026-11-30 -- the phone's owner: the boot
+			   line is nearly full) */
+			bt_hid = !boot_word(arguments, "bt_hid=0");
 			bt_pointer_probe = bt_hid && strstr(arguments, "bt_hid_test=1") != NULL;
-			pointer_ctx = strstr(arguments, "pointer_ctx=1") != NULL;
+			pointer_ctx = !boot_word(arguments, "pointer_ctx=0");
 		}
 		mach_timebase_info(&timebase);
 	}
